@@ -1,41 +1,51 @@
+# import all required modules for audio, networking, threading, and environment
 import os, io, json, base64, wave, threading, queue, asyncio, sys
 from urllib.parse import quote_plus
 
+# import sounddevice for audio i/o
 import sounddevice as sd
+# import aiohttp for websocket and http
 from aiohttp import ClientSession, WSMsgType
+# import dotenv to load environment variables
 from dotenv import load_dotenv
 
+# load environment variables from .env file
 load_dotenv()
 
-# ── EVI config
+# evi (hume) configuration from environment
 HUME_API_KEY = os.getenv("HUME_API_KEY")
 VOICE_ID     = os.getenv("HUME_VOICE_ID", "Ito")
 CONFIG_ID    = os.getenv("HUME_EVI_CONFIG_ID")
 GREETING     = os.getenv("EVI_GREETING", "")
 
-# ── Audio config
-INPUT_SR     = int(os.getenv("MIC_SAMPLE_RATE", "16000"))
-INPUT_CH     = 1
-CHUNK_MS     = 100
+# audio configuration
+INPUT_SR     = int(os.getenv("MIC_SAMPLE_RATE", "16000"))  # input sample rate
+INPUT_CH     = 1                                             # mono mic
+CHUNK_MS     = 100                                           # chunk size in ms
 
-# ── Device overrides (optional): index like "2" or name substring like "USB" / "pulse"
+# device overrides (optional): can set by index or substring
 IN_DEV_ENV   = os.getenv("SD_INPUT_DEVICE")
 OUT_DEV_ENV  = os.getenv("SD_OUTPUT_DEVICE")
 
+# hume evi websocket endpoint
 EVI_URL_BASE = "wss://api.hume.ai/v0/evi/chat"
 
+# ensure api key is set
 assert HUME_API_KEY, "Set HUME_API_KEY in your .env"
 
+# queues for mic input and playback output
 mic_q  = queue.Queue(maxsize=32)
 play_q = queue.Queue(maxsize=64)
 
+# playback parameters and synchronization
 play_params_ready = threading.Event()
 play_sr = None
 play_ch = None
 out_device_index = None
 
+# function to pick an audio device by name or index
+# returns (index, device_dict) or (None, None) if not found
 def pick_device(name_or_index: str | None, want_input: bool):
-    """Return (index, device_dict) or (None, None) if none found."""
     try:
         devices = sd.query_devices()
     except Exception as e:
@@ -43,7 +53,7 @@ def pick_device(name_or_index: str | None, want_input: bool):
         return None, None
 
     if name_or_index:
-        # index override
+        # try index override
         try:
             idx = int(name_or_index)
             if 0 <= idx < len(devices):
@@ -51,7 +61,7 @@ def pick_device(name_or_index: str | None, want_input: bool):
                 ok = (dev['max_input_channels'] > 0) if want_input else (dev['max_output_channels'] > 0)
                 return (idx, dev) if ok else (None, None)
         except ValueError:
-            # substring match on name
+            # try substring match on device name
             pick = None
             for i, d in enumerate(devices):
                 if name_or_index.lower() in str(d['name']).lower():
@@ -70,12 +80,13 @@ def pick_device(name_or_index: str | None, want_input: bool):
             return i, d
     return None, None
 
+# function to require and set usable input/output devices
 def require_devices():
     in_idx, in_dev = pick_device(IN_DEV_ENV, want_input=True)
     out_idx, out_dev = pick_device(OUT_DEV_ENV, want_input=False)
 
     if in_idx is None or out_idx is None:
-        # print a helpful table
+        # print a helpful table of available devices
         try:
             devices = sd.query_devices()
             lines = ["\n[audio] No usable device found. Available devices:"]
@@ -97,12 +108,14 @@ def require_devices():
     sd.default.device = (in_idx, out_idx)
     return in_idx, in_dev, out_idx, out_dev
 
+# callback for microphone input stream
 def mic_callback(indata, frames, time, status):
     if status:
         # underrun/overrun warnings; safe to ignore or print
         pass
     mic_q.put(bytes(indata), block=False)
 
+# thread to play audio from the play_q queue
 def playback_thread():
     play_params_ready.wait()
     with sd.RawOutputStream(
@@ -118,6 +131,7 @@ def playback_thread():
                 break
             out.write(data)
 
+# async function to send mic audio chunks to websocket
 async def send_mic(ws):
     loop = asyncio.get_running_loop()
     while True:
@@ -127,19 +141,23 @@ async def send_mic(ws):
             "data": base64.b64encode(chunk).decode("ascii")
         }))
 
+# main async function to run the evi session
 async def run():
     in_idx, in_dev, out_idx, out_dev = require_devices()
     print(f"[audio] Using input  ({in_idx}): {in_dev['name']}")
     print(f"[audio] Using output ({out_idx}): {out_dev['name']}")
 
+    # build websocket url with query params
     qs = [f"api_key={quote_plus(HUME_API_KEY)}", "verbose_transcription=true"]
     if VOICE_ID:  qs.append(f"voice_id={quote_plus(VOICE_ID)}")
     if CONFIG_ID: qs.append(f"config_id={quote_plus(CONFIG_ID)}")
     ws_url = EVI_URL_BASE + "?" + "&".join(qs)
 
+    # start playback thread for audio output
     t_play = threading.Thread(target=playback_thread, daemon=True)
     t_play.start()
 
+    # open mic input stream
     blocksize = int(INPUT_SR * (CHUNK_MS / 1000.0)) * INPUT_CH
     with sd.RawInputStream(
         samplerate=INPUT_SR,
@@ -151,7 +169,7 @@ async def run():
     ):
         async with ClientSession() as session:
             async with session.ws_connect(ws_url, heartbeat=30) as ws:
-                # tell EVI our mic format
+                # tell evi our mic format
                 await ws.send_str(json.dumps({
                     "type": "session_settings",
                     "audio": {
@@ -162,10 +180,12 @@ async def run():
                     }
                 }))
 
+                # send a greeting as the assistant, if set
                 if GREETING.strip():
                     await ws.send_str(json.dumps({"type": "assistant_input", "text": GREETING.strip()}))
                     await ws.send_str(json.dumps({"type": "assistant_end"}))
 
+                # start async task to send mic audio
                 sender = asyncio.create_task(send_mic(ws))
 
                 try:
@@ -175,6 +195,7 @@ async def run():
                         data = json.loads(msg.data)
                         t = data.get("type")
 
+                        # handle audio output from evi
                         if t == "audio_output":
                             b = base64.b64decode(data.get("data", ""))
                             with wave.open(io.BytesIO(b), "rb") as w:
@@ -186,12 +207,14 @@ async def run():
                                 play_params_ready.set()
                             play_q.put(pcm)
 
+                        # handle error messages
                         elif t == "error":
                             raise RuntimeError(f"EVI error: {data}")
                 finally:
                     sender.cancel()
                     play_q.put(None)
 
+# run the main function if this script is executed directly
 if __name__ == "__main__":
     try:
         asyncio.run(run())
