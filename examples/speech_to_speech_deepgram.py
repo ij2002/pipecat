@@ -41,7 +41,7 @@ async def main():
     transcript = await transcribe_deepgram(audio_bytes)
     print(f"Transcript: {transcript}")
     async with ClientSession() as http:
-        tts = HumeTTSService(aiohttp_session=http, voice_name="Ito", sample_rate=64000)
+        tts = HumeTTSService(aiohttp_session=http, voice_name="Kora", sample_rate=64000)
         pcm = bytearray()
         async for frame in tts.run_tts(transcript):
             if isinstance(frame, TTSAudioRawFrame):
