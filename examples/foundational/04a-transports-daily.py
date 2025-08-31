@@ -19,7 +19,7 @@ from pipecat.pipeline.runner import PipelineRunner
 from pipecat.pipeline.task import PipelineParams, PipelineTask
 from pipecat.processors.aggregators.openai_llm_context import OpenAILLMContext
 from pipecat.runner.daily import configure
-from pipecat.services.cartesia.tts import CartesiaTTSService
+from pipecat.services.hume import HumeTTSService
 from pipecat.services.openai.llm import OpenAILLMService
 from pipecat.transports.services.daily import DailyLogLevel, DailyParams, DailyTransport
 
@@ -46,9 +46,10 @@ async def main():
         )
         transport.set_log_level(DailyLogLevel.Info)
 
-        tts = CartesiaTTSService(
-            api_key=os.getenv("CARTESIA_API_KEY"),
-            voice_id="71a7ad14-091c-4e8e-a314-022ece01c121",  # British Reading Lady
+        tts = HumeTTSService(
+            aiohttp_session=session,
+            voice_name=os.getenv("HUME_VOICE_ID", "Ito"),
+            sample_rate=24000,
         )
 
         llm = OpenAILLMService(api_key=os.getenv("OPENAI_API_KEY"), model="gpt-4o")

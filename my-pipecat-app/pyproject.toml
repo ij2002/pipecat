@@ -1,0 +1,12 @@
+[project]
+name = "my-pipecat-app"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "pipecat-ai",
+]
+
+[tool.uv.sources]
+pipecat-ai = { workspace = true }
